@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build & Coverage
+dist/
+dist-ssr/
+coverage/
+*.local
+
+# Auxiliares locais (nunca publicar)
+.docs/
+meu_git.txt
+Prompt_Github.txt
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Financial data, backups & real statements (NEVER commit)
+*.ofx
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.faline-backup
+*.enc
+backups/
+extratos/
+data/
+!public/**/*.svg
+!public/**/*.png
+!src/tests/fixtures/**

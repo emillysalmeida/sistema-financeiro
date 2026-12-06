@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Paleta Faline */
+  --color-faline-blue: #91BBD4;
+  --color-faline-deep: #426B89;
+  --color-faline-coffee: #211F20;
+  --color-faline-taupe: #9C8877;
+  --color-faline-beige: #D1C1AB;
+  --color-faline-cream: #F6F3EE;
+
+  /* Superfícies & Semântica - Claro */
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #EFEAE2;
+  --color-border-soft: #E2D9CC;
+
+  /* Estados financeiros (exclusivamente para alertas/indicadores) */
+  --color-status-success: #2E7D5B;
+  --color-status-warning: #C28228;
+  --color-status-danger: #B84A4A;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F6F3EE;
+    color: #211F20;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    background-color: #161516;
+    color: #F6F3EE;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  /* Evita zoom automático no Safari iOS ao focar inputs */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Utilitários de área segura iOS */
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Impressão limpa de relatórios */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #211F20 !important;
+  }
+}
