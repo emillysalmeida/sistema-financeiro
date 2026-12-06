@@ -27,8 +27,8 @@ export default defineConfig({
         display: 'standalone',
         orientation: 'portrait-primary',
         lang: 'pt-BR',
-        start_url: './',
-        scope: './',
+        start_url: basePath,
+        scope: basePath,
         icons: [
           {
             src: 'icons/icon-192.png',
