@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/database';
-import { ensureDatabaseSeeded } from '../db/seed';
+import { DEFAULT_DASHBOARD_WIDGETS, ensureDatabaseSeeded } from '../db/seed';
 import type {
   AppNotification,
   AppSettings,
@@ -12,11 +12,13 @@ import type {
   Category,
   Cents,
   CreditCard,
+  DashboardWidgetConfig,
   Debt,
   DebtPayment,
   FinancialGoal,
   GoalContribution,
   ImportBatch,
+  ImportTemplate,
   InsightFeedback,
   InstallmentPlan,
   Institution,
@@ -26,10 +28,13 @@ import type {
   Transaction,
   UserProfile,
 } from '../types/finance';
+import { replaceAndArchiveOrMergeCategory } from '../services/categorizationService';
 import { verifyPasswordAndDeriveKey } from '../services/cryptoService';
 import { addMonthsToMonthKey, generateId, toISODate, toMonthKey } from '../utils/formatters';
 
 export type MainTab = 'home' | 'transactions' | 'planning' | 'insights' | 'profile';
+
+const EMPTY_LIST: never[] = [];
 
 interface FalineContextValue {
   ready: boolean;
@@ -49,6 +54,7 @@ interface FalineContextValue {
   recurringExpenses: RecurringExpense[];
   categories: Category[];
   categorizationRules: CategorizationRule[];
+  importTemplates: ImportTemplate[];
   debts: Debt[];
   debtPayments: DebtPayment[];
   goals: FinancialGoal[];
@@ -59,12 +65,26 @@ interface FalineContextValue {
   notifications: AppNotification[];
   toggleHideValues: () => Promise<void>;
   setTheme: (theme: 'light' | 'dark') => Promise<void>;
+  updateDashboardWidgets: (widgets: DashboardWidgetConfig[]) => Promise<void>;
+  resetDashboardWidgets: () => Promise<void>;
   unlockApp: (password: string) => Promise<boolean>;
   lockApp: () => void;
   addNotification: (n: Omit<AppNotification, 'id' | 'isRead' | 'createdAt'>) => Promise<void>;
   createTransaction: (
     tx: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>,
   ) => Promise<string>;
+  createInlineCategory: (input: {
+    name: string;
+    kind: 'expense' | 'income';
+    color?: string;
+    isEssential?: boolean;
+    isFixed?: boolean;
+  }) => Promise<string>;
+  mergeOrArchiveCategory: (params: {
+    sourceCategoryId: string;
+    replacementCategoryId: string;
+    deleteSourceAfterMerge: boolean;
+  }) => Promise<number>;
   createInstallmentPurchase: (input: {
     cardId: string;
     description: string;
@@ -82,6 +102,8 @@ interface FalineContextValue {
     date: string;
     notes?: string;
   }) => Promise<void>;
+  markRecurringExpensePaid: (expense: RecurringExpense, dateIso?: string) => Promise<void>;
+  markRecurringIncomeReceived: (income: RecurringIncome, dateIso?: string) => Promise<void>;
   recordDebtPayment: (input: {
     debtId: string;
     amountCents: Cents;
@@ -128,30 +150,33 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
 
   const profile = useLiveQuery(() => db.profile.get('default'), []);
   const settings = useLiveQuery(() => db.settings.get('default'), []);
-  const institutions = useLiveQuery(() => db.institutions.toArray(), []) ?? [];
-  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
-  const creditCards = useLiveQuery(() => db.creditCards.toArray(), []) ?? [];
-  const cardInvoices = useLiveQuery(() => db.cardInvoices.toArray(), []) ?? [];
-  const installmentPlans = useLiveQuery(() => db.installmentPlans.toArray(), []) ?? [];
+  const institutions = useLiveQuery(() => db.institutions.toArray(), []) ?? EMPTY_LIST;
+  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? EMPTY_LIST;
+  const creditCards = useLiveQuery(() => db.creditCards.toArray(), []) ?? EMPTY_LIST;
+  const cardInvoices = useLiveQuery(() => db.cardInvoices.toArray(), []) ?? EMPTY_LIST;
+  const installmentPlans = useLiveQuery(() => db.installmentPlans.toArray(), []) ?? EMPTY_LIST;
   const transactions =
-    useLiveQuery(() => db.transactions.orderBy('date').reverse().toArray(), []) ?? [];
-  const transfers = useLiveQuery(() => db.transfers.toArray(), []) ?? [];
-  const recurringIncomes = useLiveQuery(() => db.recurringIncomes.toArray(), []) ?? [];
-  const recurringExpenses = useLiveQuery(() => db.recurringExpenses.toArray(), []) ?? [];
-  const categories = useLiveQuery(() => db.categories.toArray(), []) ?? [];
-  const categorizationRules = useLiveQuery(() => db.categorizationRules.toArray(), []) ?? [];
-  const debts = useLiveQuery(() => db.debts.toArray(), []) ?? [];
-  const debtPayments = useLiveQuery(() => db.debtPayments.toArray(), []) ?? [];
-  const goals = useLiveQuery(() => db.goals.toArray(), []) ?? [];
-  const goalContributions = useLiveQuery(() => db.goalContributions.toArray(), []) ?? [];
-  const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
+    useLiveQuery(() => db.transactions.orderBy('date').reverse().toArray(), []) ?? EMPTY_LIST;
+  const transfers = useLiveQuery(() => db.transfers.toArray(), []) ?? EMPTY_LIST;
+  const recurringIncomes = useLiveQuery(() => db.recurringIncomes.toArray(), []) ?? EMPTY_LIST;
+  const recurringExpenses = useLiveQuery(() => db.recurringExpenses.toArray(), []) ?? EMPTY_LIST;
+  const categories = useLiveQuery(() => db.categories.toArray(), []) ?? EMPTY_LIST;
+  const categorizationRules =
+    useLiveQuery(() => db.categorizationRules.toArray(), []) ?? EMPTY_LIST;
+  const importTemplates = useLiveQuery(() => db.importTemplates.toArray(), []) ?? EMPTY_LIST;
+  const debts = useLiveQuery(() => db.debts.toArray(), []) ?? EMPTY_LIST;
+  const debtPayments = useLiveQuery(() => db.debtPayments.toArray(), []) ?? EMPTY_LIST;
+  const goals = useLiveQuery(() => db.goals.toArray(), []) ?? EMPTY_LIST;
+  const goalContributions = useLiveQuery(() => db.goalContributions.toArray(), []) ?? EMPTY_LIST;
+  const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? EMPTY_LIST;
   const importBatches =
-    useLiveQuery(() => db.importBatches.orderBy('importedAt').reverse().toArray(), []) ?? [];
-  const insightsFeedback = useLiveQuery(() => db.insightsFeedback.toArray(), []) ?? [];
+    useLiveQuery(() => db.importBatches.orderBy('importedAt').reverse().toArray(), []) ??
+    EMPTY_LIST;
+  const insightsFeedback = useLiveQuery(() => db.insightsFeedback.toArray(), []) ?? EMPTY_LIST;
   const notifications =
-    useLiveQuery(() => db.notifications.orderBy('createdAt').reverse().toArray(), []) ?? [];
+    useLiveQuery(() => db.notifications.orderBy('createdAt').reverse().toArray(), []) ??
+    EMPTY_LIST;
 
-  // Aplica tema no HTML
   useEffect(() => {
     const theme = settings?.theme ?? 'light';
     const root = document.documentElement;
@@ -162,7 +187,6 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
     }
   }, [settings?.theme]);
 
-  // Bloqueio automático por inatividade
   useEffect(() => {
     const minutes = settings?.inactivityLockMinutes ?? 0;
     if (!settings?.encryptionEnabled || !settings.passwordVerifier || minutes <= 0 || isLocked) {
@@ -192,6 +216,20 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
   const setTheme = useCallback(async (theme: 'light' | 'dark') => {
     await db.settings.update('default', {
       theme,
+      updatedAt: new Date().toISOString(),
+    });
+  }, []);
+
+  const updateDashboardWidgets = useCallback(async (widgets: DashboardWidgetConfig[]) => {
+    await db.settings.update('default', {
+      dashboardWidgets: widgets,
+      updatedAt: new Date().toISOString(),
+    });
+  }, []);
+
+  const resetDashboardWidgets = useCallback(async () => {
+    await db.settings.update('default', {
+      dashboardWidgets: DEFAULT_DASHBOARD_WIDGETS,
       updatedAt: new Date().toISOString(),
     });
   }, []);
@@ -245,6 +283,49 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
         updatedAt: now,
       });
       return id;
+    },
+    [],
+  );
+
+  const createInlineCategory = useCallback(
+    async (input: {
+      name: string;
+      kind: 'expense' | 'income';
+      color?: string;
+      isEssential?: boolean;
+      isFixed?: boolean;
+    }): Promise<string> => {
+      const id = generateId();
+      const count = await db.categories.count();
+      await db.categories.add({
+        id,
+        name: input.name.trim(),
+        kind: input.kind,
+        icon: 'Tag',
+        color: input.color ?? '#426B89',
+        isEssential: input.isEssential ?? false,
+        isFixed: input.isFixed ?? false,
+        sortOrder: count + 1,
+        isArchived: false,
+        excludeFromCutSuggestions: Boolean(input.isEssential),
+        subcategories: [],
+      });
+      return id;
+    },
+    [],
+  );
+
+  const mergeOrArchiveCategory = useCallback(
+    async (params: {
+      sourceCategoryId: string;
+      replacementCategoryId: string;
+      deleteSourceAfterMerge: boolean;
+    }): Promise<number> => {
+      const res = await replaceAndArchiveOrMergeCategory({
+        database: db,
+        ...params,
+      });
+      return res.updatedTransactions;
     },
     [],
   );
@@ -368,6 +449,76 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const markRecurringExpensePaid = useCallback(
+    async (expense: RecurringExpense, dateIso?: string) => {
+      const targetDate = dateIso ?? toISODate();
+      const monthKey = toMonthKey(targetDate);
+      const alreadyPaid = await db.transactions
+        .where('recurringSourceId')
+        .equals(expense.id)
+        .filter((t) => toMonthKey(t.date) === monthKey)
+        .first();
+      if (alreadyPaid) return;
+
+      const now = new Date().toISOString();
+      const fallbackAcc = (await db.accounts.filter((a) => !a.isArchived).first())?.id;
+      await db.transactions.add({
+        id: generateId(),
+        type: expense.cardId ? 'card_purchase' : 'expense',
+        amountCents: expense.amountCents,
+        date: targetDate,
+        description: expense.name,
+        categoryId: expense.categoryId,
+        accountId: expense.cardId ? undefined : expense.accountId ?? fallbackAcc,
+        cardId: expense.cardId,
+        invoiceMonth: expense.cardId ? monthKey : undefined,
+        recurringSourceId: expense.id,
+        status: 'confirmed',
+        recurrence: expense.frequency ?? 'monthly',
+        essentiality: expense.isEssential ? 'essential' : 'non_essential',
+        frequency: 'fixed',
+        recurrenceClass: 'recurring',
+        origin: 'manual',
+        createdAt: now,
+        updatedAt: now,
+      });
+    },
+    [],
+  );
+
+  const markRecurringIncomeReceived = useCallback(
+    async (income: RecurringIncome, dateIso?: string) => {
+      const targetDate = dateIso ?? toISODate();
+      const monthKey = toMonthKey(targetDate);
+      const alreadyReceived = await db.transactions
+        .where('recurringSourceId')
+        .equals(income.id)
+        .filter((t) => toMonthKey(t.date) === monthKey)
+        .first();
+      if (alreadyReceived) return;
+
+      const now = new Date().toISOString();
+      const fallbackAcc = (await db.accounts.filter((a) => !a.isArchived).first())?.id;
+      await db.transactions.add({
+        id: generateId(),
+        type: 'income',
+        amountCents: income.amountCents,
+        date: targetDate,
+        description: income.name,
+        categoryId: income.categoryId ?? 'cat-salario',
+        accountId: income.accountId ?? fallbackAcc,
+        recurringSourceId: income.id,
+        status: 'confirmed',
+        recurrence: income.frequency ?? 'monthly',
+        recurrenceClass: 'recurring',
+        origin: 'manual',
+        createdAt: now,
+        updatedAt: now,
+      });
+    },
+    [],
+  );
+
   const recordDebtPayment = useCallback(
     async (input: {
       debtId: string;
@@ -477,6 +628,7 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
         await db.categorizationRules.update(existing.id, {
           categoryId,
           subcategory,
+          isActive: true,
           hits: existing.hits + 1,
         });
       } else {
@@ -488,6 +640,7 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
           subcategory,
           priority: 10,
           learnedFromCorrection: true,
+          isActive: true,
           hits: 1,
           createdAt: toISODate(),
         });
@@ -524,6 +677,7 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
       recurringExpenses,
       categories,
       categorizationRules,
+      importTemplates,
       debts,
       debtPayments,
       goals,
@@ -534,12 +688,18 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
       notifications,
       toggleHideValues,
       setTheme,
+      updateDashboardWidgets,
+      resetDashboardWidgets,
       unlockApp,
       lockApp,
       addNotification,
       createTransaction,
+      createInlineCategory,
+      mergeOrArchiveCategory,
       createInstallmentPurchase,
       createInternalTransfer,
+      markRecurringExpensePaid,
+      markRecurringIncomeReceived,
       recordDebtPayment,
       recordGoalContribution,
       saveLearnedRule,
@@ -562,6 +722,7 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
       recurringExpenses,
       categories,
       categorizationRules,
+      importTemplates,
       debts,
       debtPayments,
       goals,
@@ -572,12 +733,18 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
       notifications,
       toggleHideValues,
       setTheme,
+      updateDashboardWidgets,
+      resetDashboardWidgets,
       unlockApp,
       lockApp,
       addNotification,
       createTransaction,
+      createInlineCategory,
+      mergeOrArchiveCategory,
       createInstallmentPurchase,
       createInternalTransfer,
+      markRecurringExpensePaid,
+      markRecurringIncomeReceived,
       recordDebtPayment,
       recordGoalContribution,
       saveLearnedRule,
@@ -588,6 +755,7 @@ export function FalineProvider({ children }: { children: React.ReactNode }) {
   return <FalineContext.Provider value={value}>{children}</FalineContext.Provider>;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useFaline(): FalineContextValue {
   const ctx = useContext(FalineContext);
   if (!ctx) throw new Error('useFaline deve ser utilizado dentro de FalineProvider');

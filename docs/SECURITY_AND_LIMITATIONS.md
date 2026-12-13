@@ -1,18 +1,28 @@
 # Segurança, Privacidade e Limitações Conhecidas
 
-## Arquitetura de Privacidade
-- **Zero servidores financeiros:** Nenhum extrato, saldo, lançamento ou credencial sai do dispositivo.
-- **Sem credenciais bancárias:** A Faline nunca solicita senhas ou tokens de bancos.
-- **Sem rastreadores ou anúncios:** Zero telemetria, zero cookies de terceiros.
-- **Service Worker seguro:** O cache da PWA armazena apenas os arquivos estáticos da interface (`js`, `css`, `html`, ícones), nunca backups ou dados descriptografados.
+## Arquitetura de Privacidade e Independência de Dados
+- **Zero servidores financeiros e zero nuvem:** Nenhum extrato, saldo, lançamento, categoria ou credencial sai do dispositivo.
+- **Independência total entre instalações:** Cada instalação (seja PWA no iPhone, navegador desktop ou APK no Android de outra pessoa) possui seu próprio banco IndexedDB local isolado e inicia completamente vazia. Dados da desenvolvedora ou de outra instalação jamais são incluídos no código ou no APK.
+- **Sem credenciais bancárias ou de cartões:** A Faline nunca solicita senhas bancárias, tokens, número completo de cartão ou código CVV.
+- **Sem rastreadores ou anúncios:** Zero telemetria, zero publicidade, zero SDKs de analytics.
 
-## Criptografia e Proteção de Acesso
-- A senha do aplicativo é validada por derivação de chave (`PBKDF2` com `SHA-256`, 150.000 iterações, salt aleatório de 16 bytes) e verificação autenticada `AES-GCM` de 256 bits.
-- A senha nunca é salva em texto puro no armazenamento local.
-- Backups exportados (`.faline-backup`) são cifrados com `PBKDF2` + `AES-GCM` usando a senha informada na exportação.
+## Endurecimento de Segurança no Android e na PWA
+- **Criptografia Web Crypto API:** A proteção por senha utiliza derivação `PBKDF2` (`SHA-256`, 150.000 iterações, salt aleatório de 16 bytes) e cifragem autenticada `AES-GCM` de 256 bits, totalmente compatível com Safari iOS e Android System WebView moderno.
+- **Backup automático do Android desativado:** Em `android/app/src/main/AndroidManifest.xml`, `android:allowBackup="false"` e `android:fullBackupContent="false"` impedem que o sistema operacional envie cópias não autorizadas do armazenamento interno do aplicativo para nuvens externas.
+- **Tráfego em texto claro bloqueado:** `android:usesCleartextTraffic="false"` ativo no manifesto Android.
+- **Permissões mínimas:** O APK não solicita acesso a câmera, microfone, localização, contatos nem leitura ampla de armazenamento (`READ_EXTERNAL_STORAGE`). A importação usa o seletor seguro de documentos do sistema (Storage Access Framework) e a exportação usa o diretório temporário isolado com folha nativa de salvamento/compartilhamento.
+- **Service Worker isolado por plataforma:** Ativo apenas na versão Web/PWA (armazenando somente assets estáticos da interface, nunca dados financeiros) e desativado automaticamente dentro do Capacitor Android para evitar conflitos com os assets locais empacotados no APK.
+- **Privacidade nas notificações locais Android:** Os lembretes locais opcionais (`@capacitor/local-notifications`) nunca exibem valores monetários na tela bloqueada.
 
 ## Limitações Técnicas e Riscos Residuais
-1. **Persistência em PWA no Safari/iOS:** O sistema operacional pode remover dados locais de sites não utilizados por longos períodos ou sob pressão de armazenamento. **Mitigação:** Exportar backups criptografados periodicamente para o app Arquivos do iPhone.
-2. **Notificações em segundo plano no iOS:** PWAs locais sem servidor de push não disparam notificações push com o app totalmente fechado. **Mitigação:** Central interna de alertas + exportação de vencimentos em formato `.ics` para o app Calendário do iOS.
-3. **PDFs digitalizados (imagem):** O leitor local (`pdfjs-dist`) extrai texto nativo. PDFs compostos apenas por imagens não são convertidos via OCR para evitar bibliotecas pesadas ou APIs pagas; nesses casos, recomenda-se exportar CSV, OFX ou XLSX pelo aplicativo do banco.
-4. **Limitação inerente de navegadores:** Enquanto o aplicativo está desbloqueado na sessão ativa, os dados em memória ficam acessíveis ao contexto da página; por isso, recomenda-se ativar a senha e o bloqueio automático por inatividade.
+1. **Exclusão ao desinstalar / evicção de armazenamento:**
+   - No Android, desinstalar o aplicativo apaga os dados locais do aplicativo.
+   - No Safari/iOS (PWA), o sistema pode remover dados locais sob falta crítica de espaço ou longa inatividade.
+   - **Mitigação:** Exportar backups criptografados (`.faline-backup`) periodicamente. O formato é compatível entre Android e iPhone.
+2. **Economia de bateria e notificações locais:**
+   - No Android, modos agressivos de economia de bateria de alguns fabricantes podem atrasar notificações locais agendadas com o app fechado.
+   - Na PWA do iPhone sem servidor push, lembretes com o app fechado continuam atendidos via exportação `.ICS` para o app Calendário nativo.
+3. **PDFs digitalizados como imagem:**
+   - O parser local (`pdfjs-dist`) extrai texto selecionável nativo. PDFs escaneados sem camada de texto não utilizam OCR externo pago; nesses casos, o aplicativo orienta claramente o uso de CSV, OFX ou XLSX.
+4. **Sessão desbloqueada em memória:**
+   - Enquanto o aplicativo está aberto e desbloqueado, os dados permanecem acessíveis na memória da sessão ativa; recomenda-se ativar a senha local e o bloqueio automático por inatividade.

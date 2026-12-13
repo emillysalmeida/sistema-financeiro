@@ -3,10 +3,11 @@ node_modules/
 .pnp
 .pnp.js
 
-# Build & Coverage
+# Build, Coverage & Releases (APKs/AABs)
 dist/
 dist-ssr/
 coverage/
+release/
 *.local
 
 # Auxiliares locais (nunca publicar)
@@ -14,10 +15,24 @@ coverage/
 meu_git.txt
 Prompt_Github.txt
 
-# Logs
+# Android Build, Gradle Caches, Local SDK & Signing Secrets (preserves android/ source & wrapper)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/keystore.properties
+keystore.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Logs & Temp
 logs/
 *.log
 npm-debug.log*
+*.tmp
 
 # Editor / OS
 .DS_Store
@@ -46,4 +61,5 @@ extratos/
 data/
 !public/**/*.svg
 !public/**/*.png
+!android/app/src/main/res/**/*.png
 !src/tests/fixtures/**

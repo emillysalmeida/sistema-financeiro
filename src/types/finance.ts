@@ -17,7 +17,51 @@ export type TransactionStatus = 'confirmed' | 'pending_review' | 'scheduled';
 export type TransactionOrigin = 'manual' | 'imported';
 export type ExpenseEssentiality = 'essential' | 'non_essential';
 export type ExpenseFrequency = 'fixed' | 'variable';
+export type ExpenseRecurrenceClass = 'recurring' | 'occasional';
 export type RecurrenceType = 'none' | 'monthly' | 'weekly' | 'yearly';
+
+export type AccountType =
+  | 'checking'
+  | 'savings'
+  | 'digital'
+  | 'payment'
+  | 'wallet'
+  | 'cash'
+  | 'investment'
+  | 'benefit'
+  | 'other';
+
+export type DashboardWidgetId =
+  | 'consolidated_balance'
+  | 'safe_to_spend'
+  | 'income_expense'
+  | 'account_balances'
+  | 'upcoming_dues'
+  | 'invoices'
+  | 'debts'
+  | 'goals'
+  | 'budgets'
+  | 'category_chart'
+  | 'evolution_chart'
+  | 'insights';
+
+export interface DashboardWidgetConfig {
+  id: DashboardWidgetId;
+  visible: boolean;
+}
+
+export interface NotificationPreferences {
+  bills: boolean;
+  invoices: boolean;
+  installments: boolean;
+  debts: boolean;
+  incomes: boolean;
+  goals: boolean;
+  budgets: boolean;
+  backups: boolean;
+  monthlyClosing: boolean;
+  localAndroidEnabled: boolean;
+}
 
 export interface UserProfile {
   id: string;
@@ -41,17 +85,22 @@ export interface AppSettings {
   passwordSalt?: string;
   passwordVerifier?: string; // Hash/token cifrado para validação sem guardar senha em texto puro
   encryptionEnabled: boolean;
+  dashboardWidgets?: DashboardWidgetConfig[];
+  notificationPrefs?: NotificationPreferences;
   updatedAt: string;
 }
 
 export interface Institution {
   id: string;
   name: string;
+  customName?: string;
   color: string;
   shortName: string;
+  icon?: string;
   supportsAccount: boolean;
   supportsCard: boolean;
   isDefault: boolean;
+  isCustom?: boolean;
   createdAt: string;
 }
 
@@ -59,11 +108,14 @@ export interface BankAccount {
   id: string;
   institutionId: string;
   name: string;
-  type: 'checking' | 'savings' | 'wallet' | 'benefit';
+  type: AccountType;
   initialBalanceCents: Cents;
+  balanceDate?: string;
   reportedBalanceCents?: Cents;
   lastUpdatedAt: string;
   isRestrictedBenefit: boolean;
+  includeInConsolidatedBalance?: boolean;
+  notes?: string;
   isArchived: boolean;
   createdAt: string;
 }
@@ -72,10 +124,13 @@ export interface CreditCard {
   id: string;
   institutionId: string;
   name: string;
+  linkedAccountId?: string;
+  brand?: string;
   limitCents: Cents;
   closingDay: number;
   dueDay: number;
   color: string;
+  notes?: string;
   isArchived: boolean;
   createdAt: string;
 }
@@ -124,10 +179,12 @@ export interface Transaction {
   totalInstallments?: number;
   debtId?: string;
   goalId?: string;
+  recurringSourceId?: string;
   status: TransactionStatus;
   recurrence: RecurrenceType;
   essentiality?: ExpenseEssentiality;
   frequency?: ExpenseFrequency;
+  recurrenceClass?: ExpenseRecurrenceClass;
   origin: TransactionOrigin;
   importBatchId?: string;
   externalId?: string;
@@ -164,10 +221,16 @@ export interface RecurringIncome {
     | 'reimbursement'
     | 'extra';
   amountCents: Cents;
+  categoryId?: string;
+  frequency?: 'monthly' | 'weekly' | 'yearly';
+  startDate?: string;
   expectedDay: number;
+  endDate?: string;
   accountId?: string;
+  adjustmentNotes?: string;
   isRestricted: boolean;
   isActive: boolean;
+  skippedMonths?: string[];
   createdAt: string;
 }
 
@@ -175,12 +238,17 @@ export interface RecurringExpense {
   id: string;
   name: string;
   amountCents: Cents;
-  dueDay: number;
   categoryId: string;
+  frequency?: 'monthly' | 'weekly' | 'yearly';
+  startDate?: string;
+  dueDay: number;
+  endDate?: string;
   accountId?: string;
   cardId?: string;
+  adjustmentNotes?: string;
   isEssential: boolean;
   isActive: boolean;
+  skippedMonths?: string[];
   createdAt: string;
 }
 
@@ -192,6 +260,8 @@ export interface Category {
   color: string;
   isEssential: boolean;
   isFixed: boolean;
+  isRecurringDefault?: boolean;
+  sortOrder?: number;
   isArchived: boolean;
   excludeFromCutSuggestions: boolean;
   subcategories: string[];
@@ -205,7 +275,22 @@ export interface CategorizationRule {
   subcategory?: string;
   priority: number;
   learnedFromCorrection: boolean;
+  isActive?: boolean;
   hits: number;
+  createdAt: string;
+}
+
+export interface ImportTemplate {
+  id: string;
+  name: string;
+  institutionId?: string;
+  docType: 'statement' | 'invoice';
+  dateColumn: string;
+  descriptionColumn: string;
+  amountColumn?: string;
+  creditColumn?: string;
+  debitColumn?: string;
+  typeColumn?: string;
   createdAt: string;
 }
 
@@ -286,6 +371,7 @@ export interface ImportBatch {
   id: string;
   fileName: string;
   format: 'csv' | 'ofx' | 'xls' | 'xlsx' | 'pdf';
+  docType?: 'statement' | 'invoice';
   institutionId?: string;
   targetAccountId?: string;
   targetCardId?: string;

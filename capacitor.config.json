@@ -1,0 +1,22 @@
+{
+  "appId": "com.faline.finance",
+  "appName": "Faline",
+  "webDir": "dist",
+  "backgroundColor": "#F6F3EE",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#F6F3EE",
+      "showSpinner": false
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_faline",
+      "iconColor": "#426B89"
+    }
+  }
+}

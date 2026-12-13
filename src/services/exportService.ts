@@ -1,5 +1,8 @@
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import type { Category, CreditCard, Debt, RecurringExpense, Transaction } from '../types/finance';
 import { formatCurrencyBRL, formatDateBR, toISODate } from '../utils/formatters';
+import { isCapacitorNative } from '../utils/platform';
 
 function escapeCsvCell(value: string): string {
   const safe = value.replace(/"/g, '""');
@@ -11,12 +14,13 @@ export function exportTransactionsToCsv(
   categories: Category[],
 ): string {
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
-  const header = ['Data', 'Descrição', 'Tipo', 'Categoria', 'Valor (BRL)', 'Status', 'Origem'];
+  const header = ['Data', 'Descrição', 'Tipo', 'Categoria', 'Subcategoria', 'Valor (BRL)', 'Status', 'Origem'];
   const rows = transactions.map((t) => [
     formatDateBR(t.date),
     t.description,
     t.type,
     catMap.get(t.categoryId) ?? 'Outros',
+    t.subcategory ?? '',
     formatCurrencyBRL(t.amountCents),
     t.status,
     t.origin,
@@ -24,7 +28,33 @@ export function exportTransactionsToCsv(
   return [header, ...rows].map((row) => row.map(escapeCsvCell).join(';')).join('\n');
 }
 
-export function triggerFileDownload(content: string, fileName: string, mimeType: string): void {
+/**
+ * Exporta ou compartilha um arquivo localmente.
+ * No navegador/PWA utiliza download via Blob.
+ * No Android (Capacitor) grava no diretório Cache isolado do app e abre a folha nativa do sistema
+ * para salvar em Downloads, Documentos ou outro provedor sem exigir permissões amplas de armazenamento.
+ */
+export async function triggerFileDownload(
+  content: string,
+  fileName: string,
+  mimeType: string,
+): Promise<void> {
+  if (isCapacitorNative()) {
+    const result = await Filesystem.writeFile({
+      path: fileName,
+      data: content,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+    });
+    await Share.share({
+      title: fileName,
+      text: 'Arquivo gerado localmente pela Faline',
+      url: result.uri,
+      dialogTitle: 'Salvar ou compartilhar arquivo',
+    });
+    return;
+  }
+
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -37,7 +67,7 @@ export function triggerFileDownload(content: string, fileName: string, mimeType:
 }
 
 /**
- * Gera arquivo .ics compatível com Calendário do iPhone (iOS) para lembretes de vencimentos.
+ * Gera arquivo .ics compatível com Calendário do iPhone (iOS) e Google Agenda (Android).
  */
 export function generateCalendarICS(params: {
   cards: CreditCard[];
@@ -94,7 +124,7 @@ export function generateCalendarICS(params: {
       `exp-due-${exp.id}`,
       `Faline: Conta ${exp.name}`,
       exp.dueDay,
-      `Despesa recorrente prevista: ${formatCurrencyBRL(exp.amountCents)}.`,
+      `Compromisso recorrente previsto na Faline.`,
     );
   }
 
