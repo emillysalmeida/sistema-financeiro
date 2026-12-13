@@ -4,6 +4,9 @@ import type {
   CategorizationRule,
   Category,
   ImportBatch,
+  Institution,
+  RecurringExpense,
+  RecurringIncome,
   Transaction,
   TransactionType,
 } from '../types/finance';
@@ -28,6 +31,7 @@ export interface ParsedStatementRow {
   isDuplicate: boolean;
   duplicateReason?: string;
   isPotentialInternalTransfer: boolean;
+  matchedRecurringId?: string;
   installmentNumber?: number;
   totalInstallments?: number;
   selected: boolean;
@@ -35,6 +39,7 @@ export interface ParsedStatementRow {
 
 export interface StatementPreview {
   format: SupportedFormat;
+  docType: 'statement' | 'invoice';
   detectedInstitutionId?: string;
   rows: ParsedStatementRow[];
   periodStart?: string;
@@ -44,6 +49,7 @@ export interface StatementPreview {
   duplicateCount: number;
   transferCount: number;
   pendingReviewCount: number;
+  reconciledRecurringCount: number;
   warnings: string[];
   rawColumns?: string[];
   rawRecords?: Record<string, string>[];
@@ -52,7 +58,9 @@ export interface StatementPreview {
 export interface ColumnMapping {
   dateColumn: string;
   descriptionColumn: string;
-  amountColumn: string;
+  amountColumn?: string;
+  creditColumn?: string;
+  debitColumn?: string;
   typeColumn?: string;
 }
 
@@ -66,31 +74,62 @@ export function detectFileFormat(fileName: string): SupportedFormat | null {
   return null;
 }
 
-export function detectInstitutionFromContent(fileName: string, sampleText: string): string | undefined {
-  const combined = `${fileName} ${sampleText}`.toLowerCase();
-  if (combined.includes('nubank') || combined.includes('nu pagamentos') || combined.includes('roxinho')) {
-    return 'inst-nubank';
+const BANK_DETECTION_HINTS: Array<{ keywords: string[]; id: string }> = [
+  { keywords: ['nubank', 'nu pagamentos', 'roxinho'], id: 'inst-nubank' },
+  { keywords: ['mercado pago', 'mercadopago', 'meli'], id: 'inst-mercadopago' },
+  { keywords: ['itau', 'unibanco'], id: 'inst-itau' },
+  { keywords: ['banco do brasil', 'bb s a'], id: 'inst-bb' },
+  { keywords: ['bradesco'], id: 'inst-bradesco' },
+  { keywords: ['btg pactual', 'banco btg'], id: 'inst-btg' },
+  { keywords: ['c6 bank', 'banco c6'], id: 'inst-c6' },
+  { keywords: ['caixa economica', 'cef'], id: 'inst-caixa' },
+  { keywords: ['banco inter', 'intermedium'], id: 'inst-inter' },
+  { keywords: ['banco neon', 'neon pagamentos'], id: 'inst-neon' },
+  { keywords: ['pagbank', 'pagseguro'], id: 'inst-pagbank' },
+  { keywords: ['picpay'], id: 'inst-picpay' },
+  { keywords: ['santander'], id: 'inst-santander' },
+  { keywords: ['sicredi'], id: 'inst-sicredi' },
+  { keywords: ['sicoob'], id: 'inst-sicoob' },
+];
+
+export function detectInstitutionFromContent(
+  fileName: string,
+  sampleText: string,
+  customInstitutions?: Institution[],
+): string | undefined {
+  const combined = normalizeForMatch(`${fileName} ${sampleText}`);
+
+  // Verifica instituições personalizadas da instalação primeiro
+  if (customInstitutions) {
+    for (const inst of customInstitutions) {
+      if (inst.isCustom || inst.customName) {
+        const label = normalizeForMatch(inst.customName || inst.name);
+        if (label.length >= 3 && combined.includes(label)) {
+          return inst.id;
+        }
+      }
+    }
   }
-  if (combined.includes('mercado pago') || combined.includes('mercadopago') || combined.includes('meli')) {
-    return 'inst-mercadopago';
-  }
-  if (combined.includes('itau') || combined.includes('itaú') || combined.includes('unibanco')) {
-    return 'inst-itau';
+
+  for (const hint of BANK_DETECTION_HINTS) {
+    if (hint.keywords.some((kw) => combined.includes(kw))) {
+      return hint.id;
+    }
   }
   return undefined;
 }
 
 export function parseBrazilianDateToISO(raw: string): string | null {
   const trimmed = raw.trim();
-  // YYYY-MM-DD
   const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
   if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
 
-  // DD/MM/YYYY or DD-MM-YYYY
   const brMatch = /^(\d{2})[/\-.](\d{2})[/\-.](\d{4})/.exec(trimmed);
   if (brMatch) return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
 
-  // OFX YYYYMMDD
+  const brShortYear = /^(\d{2})[/\-.](\d{2})[/\-.](\d{2})$/.exec(trimmed);
+  if (brShortYear) return `20${brShortYear[3]}-${brShortYear[2]}-${brShortYear[1]}`;
+
   const ofxMatch = /^(\d{4})(\d{2})(\d{2})/.exec(trimmed);
   if (ofxMatch) return `${ofxMatch[1]}-${ofxMatch[2]}-${ofxMatch[3]}`;
 
@@ -126,8 +165,8 @@ function isLikelyInternalTransfer(description: string): boolean {
   return (
     norm.includes('transferencia entre contas') ||
     norm.includes('transf entre contas') ||
-    norm.includes('pix enviado') && norm.includes('mesma titularidade') ||
-    norm.includes('resgate') && norm.includes('conta')
+    (norm.includes('pix enviado') && norm.includes('mesma titularidade')) ||
+    (norm.includes('resgate') && norm.includes('conta'))
   );
 }
 
@@ -184,7 +223,6 @@ export function parseOFXContent(ofxText: string): Array<{
 
 async function extractTextFromPDF(buffer: ArrayBuffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist');
-  // Configura worker local empacotado pelo Vite quando disponível
   if (!pdfjs.GlobalWorkerOptions.workerSrc) {
     pdfjs.GlobalWorkerOptions.workerSrc = new URL(
       'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -218,7 +256,6 @@ function parseLinesFromPDFText(text: string): Array<{
     isCredit: boolean;
   }> = [];
 
-  // Padrão brasileiro comum em extratos/faturas: DD/MM/AAAA Descrição Valor
   const lineRegex = /(\d{2}\/\d{2}\/\d{4})\s+(.+?)\s+(-?\s*(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2})/g;
   let match: RegExpExecArray | null;
   while ((match = lineRegex.exec(text)) !== null) {
@@ -247,16 +284,34 @@ function normalizeTabularRecords(
   if (records.length === 0) return { entries: [], columns: [] };
   const columns = Object.keys(records[0]);
 
-  const findCol = (candidates: string[]): string | undefined =>
-    columns.find((col) => candidates.some((c) => normalizeForMatch(col).includes(c)));
+  const findCol = (candidates: string[], excludeCols: Array<string | undefined> = []): string | undefined => {
+    for (const candidate of candidates) {
+      const found = columns.find(
+        (col) => !excludeCols.includes(col) && normalizeForMatch(col).includes(candidate),
+      );
+      if (found) return found;
+    }
+    return undefined;
+  };
 
   const dateCol = mapping?.dateColumn || findCol(['data', 'date', 'dt', 'lancamento']);
-  const descCol = mapping?.descriptionColumn || findCol(['descricao', 'historico', 'estabelecimento', 'title', 'memo', 'lancamento']);
-  const amountCol = mapping?.amountColumn || findCol(['valor', 'amount', 'quantia', 'value']);
-  const typeCol = mapping?.typeColumn || findCol(['tipo', 'type', 'natureza']);
-  const idCol = findCol(['identificador', 'id', 'fitid', 'codigo']);
+  const descCol =
+    mapping?.descriptionColumn ||
+    findCol(['descricao', 'historico', 'estabelecimento', 'title', 'memo', 'lancamento'], [dateCol]);
+  const amountCol =
+    mapping?.amountColumn || findCol(['valor', 'amount', 'quantia', 'value'], [dateCol, descCol]);
+  const creditCol =
+    mapping?.creditColumn ||
+    (!amountCol ? findCol(['credito', 'entrada', 'credit'], [dateCol, descCol]) : undefined);
+  const debitCol =
+    mapping?.debitColumn ||
+    (!amountCol ? findCol(['debito', 'saida', 'debit'], [dateCol, descCol]) : undefined);
+  const typeCol =
+    mapping?.typeColumn || findCol(['tipo', 'type', 'natureza'], [dateCol, descCol]);
+  const idCol = findCol(['identificador', 'fitid', 'codigo', 'id'], [dateCol, descCol]);
 
-  if (!dateCol || !descCol || !amountCol) {
+  const hasSeparateCreditDebit = Boolean(creditCol || debitCol);
+  if (!dateCol || !descCol || (!amountCol && !hasSeparateCreditDebit)) {
     return { entries: [], columns };
   }
 
@@ -271,24 +326,45 @@ function normalizeTabularRecords(
   for (const row of records) {
     const rawDate = String(row[dateCol] ?? '').trim();
     const rawDesc = String(row[descCol] ?? '').trim();
-    const rawAmount = String(row[amountCol] ?? '').trim();
-    if (!rawDate || !rawDesc || !rawAmount) continue;
+    if (!rawDate || !rawDesc) continue;
 
     const date = parseBrazilianDateToISO(rawDate);
-    const signedCents = parseMoneyToCents(rawAmount);
-    if (!date || signedCents === 0) continue;
+    if (!date) continue;
 
-    const typeVal = typeCol ? normalizeForMatch(String(row[typeCol] ?? '')) : '';
-    const isCredit =
-      typeVal.includes('entrada') ||
-      typeVal.includes('credito') ||
-      typeVal.includes('receita') ||
-      (typeVal === '' && signedCents > 0);
+    let amountCents = 0;
+    let isCredit = false;
+
+    if (mapping?.creditColumn || mapping?.debitColumn || (!amountCol && hasSeparateCreditDebit)) {
+      const cVal = creditCol ? Math.abs(parseMoneyToCents(String(row[creditCol] ?? ''))) : 0;
+      const dVal = debitCol ? Math.abs(parseMoneyToCents(String(row[debitCol] ?? ''))) : 0;
+      if (cVal > 0) {
+        amountCents = cVal;
+        isCredit = true;
+      } else if (dVal > 0) {
+        amountCents = dVal;
+        isCredit = false;
+      }
+    } else if (amountCol) {
+      const rawAmount = String(row[amountCol] ?? '').trim();
+      if (!rawAmount) continue;
+      const signedCents = parseMoneyToCents(rawAmount);
+      if (signedCents === 0) continue;
+      amountCents = Math.abs(signedCents);
+      const typeVal = typeCol ? normalizeForMatch(String(row[typeCol] ?? '')) : '';
+      isCredit =
+        typeVal.includes('entrada') ||
+        typeVal.includes('credito') ||
+        typeVal.includes('receita') ||
+        typeVal === 'c' ||
+        (typeVal === '' && signedCents > 0);
+    }
+
+    if (amountCents === 0) continue;
 
     entries.push({
       date,
       description: rawDesc,
-      amountCents: Math.abs(signedCents),
+      amountCents,
       isCredit,
       externalId: idCol ? String(row[idCol] ?? '').trim() || undefined : undefined,
     });
@@ -297,13 +373,48 @@ function normalizeTabularRecords(
   return { entries, columns };
 }
 
+function findMatchingRecurringId(
+  description: string,
+  amountCents: number,
+  isCredit: boolean,
+  recurringIncomes: RecurringIncome[] = [],
+  recurringExpenses: RecurringExpense[] = [],
+): string | undefined {
+  const normDesc = normalizeForMatch(description);
+  if (!normDesc) return undefined;
+
+  if (isCredit) {
+    const match = recurringIncomes.find((inc) => {
+      if (!inc.isActive) return false;
+      const incName = normalizeForMatch(inc.name);
+      const nameMatches = incName.length >= 3 && (normDesc.includes(incName) || incName.includes(normDesc));
+      const amountClose = Math.abs(inc.amountCents - amountCents) <= Math.max(500, inc.amountCents * 0.05);
+      return nameMatches && amountClose;
+    });
+    return match?.id;
+  }
+
+  const expMatch = recurringExpenses.find((exp) => {
+    if (!exp.isActive) return false;
+    const expName = normalizeForMatch(exp.name);
+    const nameMatches = expName.length >= 3 && (normDesc.includes(expName) || expName.includes(normDesc));
+    const amountClose = Math.abs(exp.amountCents - amountCents) <= Math.max(500, exp.amountCents * 0.1);
+    return nameMatches && amountClose;
+  });
+  return expMatch?.id;
+}
+
 export async function parseStatementFile(params: {
   file: File;
   targetType: 'account' | 'card';
   targetId: string;
+  docType?: 'statement' | 'invoice';
   existingTransactions: Transaction[];
   rules: CategorizationRule[];
   categories: Category[];
+  institutions?: Institution[];
+  recurringIncomes?: RecurringIncome[];
+  recurringExpenses?: RecurringExpense[];
   manualMapping?: ColumnMapping;
 }): Promise<StatementPreview> {
   const format = detectFileFormat(params.file.name);
@@ -311,6 +422,7 @@ export async function parseStatementFile(params: {
     throw new Error('Formato de arquivo não suportado. Use PDF, CSV, OFX, XLS ou XLSX.');
   }
 
+  const docType = params.docType ?? (params.targetType === 'card' ? 'invoice' : 'statement');
   const warnings: string[] = [];
   let rawEntries: Array<{
     date: string;
@@ -342,7 +454,7 @@ export async function parseStatementFile(params: {
     rawColumns = normalized.columns;
     rawEntries = normalized.entries;
     if (rawEntries.length === 0 && rawColumns.length > 0) {
-      warnings.push('Não foi possível identificar automaticamente as colunas. Mapeie manualmente abaixo.');
+      warnings.push('Não foi possível identificar automaticamente as colunas. Configure o mapeamento abaixo.');
     }
   } else if (format === 'xls' || format === 'xlsx') {
     const buffer = await params.file.arrayBuffer();
@@ -359,7 +471,7 @@ export async function parseStatementFile(params: {
     rawColumns = normalized.columns;
     rawEntries = normalized.entries;
     if (rawEntries.length === 0 && rawColumns.length > 0) {
-      warnings.push('Mapeie as colunas de Data, Descrição e Valor para interpretar esta planilha.');
+      warnings.push('Configure as colunas de Data, Descrição e Valor (ou Crédito/Débito) para interpretar esta planilha.');
     }
   } else if (format === 'pdf') {
     const buffer = await params.file.arrayBuffer();
@@ -373,12 +485,16 @@ export async function parseStatementFile(params: {
     rawEntries = parseLinesFromPDFText(pdfText);
     if (rawEntries.length === 0) {
       warnings.push(
-        'O texto foi extraído do PDF, mas não seguiu um padrão tabular reconhecido. Recomendamos exportar em CSV ou OFX.',
+        'O texto foi extraído do PDF, mas o layout deste banco difere do padrão tabular reconhecido. Recomendamos exportar em CSV ou OFX.',
       );
     }
   }
 
-  const detectedInstitutionId = detectInstitutionFromContent(params.file.name, sampleText);
+  const detectedInstitutionId = detectInstitutionFromContent(
+    params.file.name,
+    sampleText,
+    params.institutions,
+  );
 
   const existingExternalIds = new Set(
     params.existingTransactions.map((t) => t.externalId).filter(Boolean) as string[],
@@ -387,7 +503,6 @@ export async function parseStatementFile(params: {
     params.existingTransactions.map((t) => t.fingerprint).filter(Boolean) as string[],
   );
 
-  // Conta ocorrências no próprio lote para distinguir duas compras legítimas idênticas na mesma data e valor
   const batchOccurrenceCounter = new Map<string, number>();
 
   const rows: ParsedStatementRow[] = rawEntries.map((entry) => {
@@ -408,7 +523,9 @@ export async function parseStatementFile(params: {
     const isDuplicate = isDupByExternalId || isDupByFingerprint;
 
     let txType: TransactionType;
-    if (params.targetType === 'card') {
+    if (params.targetType === 'card' || docType === 'invoice') {
+      // Em faturas CSV (ex: Nubank), valores positivos costumam ser compras e valores negativos estornos/pagamentos,
+      // mas respeitamos o sinal normalizado ou se for compra explícita
       txType = entry.isCredit ? 'refund' : 'card_purchase';
     } else {
       txType = entry.isCredit ? 'income' : 'expense';
@@ -424,9 +541,17 @@ export async function parseStatementFile(params: {
       undefined,
       params.rules,
       params.categories,
-      entry.isCredit ? 'income' : 'expense',
+      txType === 'income' ? 'income' : 'expense',
     );
     const installmentInfo = extractInstallmentInfo(entry.description);
+
+    const matchedRecurringId = findMatchingRecurringId(
+      entry.description,
+      entry.amountCents,
+      txType === 'income',
+      params.recurringIncomes,
+      params.recurringExpenses,
+    );
 
     return {
       tempId: generateId(),
@@ -447,6 +572,7 @@ export async function parseStatementFile(params: {
           ? 'Movimentação idêntica já registrada neste período'
           : undefined,
       isPotentialInternalTransfer: isPotentialTransfer,
+      matchedRecurringId,
       installmentNumber: installmentInfo.installmentNumber,
       totalInstallments: installmentInfo.totalInstallments,
       selected: !isDuplicate,
@@ -463,6 +589,7 @@ export async function parseStatementFile(params: {
 
   return {
     format,
+    docType,
     detectedInstitutionId,
     rows,
     periodStart: dates[0],
@@ -472,6 +599,7 @@ export async function parseStatementFile(params: {
     duplicateCount: rows.filter((r) => r.isDuplicate).length,
     transferCount: rows.filter((r) => r.isPotentialInternalTransfer).length,
     pendingReviewCount: rows.filter((r) => r.needsReview).length,
+    reconciledRecurringCount: rows.filter((r) => Boolean(r.matchedRecurringId)).length,
     warnings,
     rawColumns,
     rawRecords,
@@ -502,8 +630,10 @@ export function buildTransactionsFromPreview(params: {
       invoiceMonth: params.targetType === 'card' ? toMonthKey(r.date) : undefined,
       installmentNumber: r.installmentNumber,
       totalInstallments: r.totalInstallments,
+      recurringSourceId: r.matchedRecurringId,
+      recurrenceClass: r.matchedRecurringId ? 'recurring' : 'occasional',
       status: r.needsReview ? 'pending_review' : 'confirmed',
-      recurrence: 'none',
+      recurrence: r.matchedRecurringId ? 'monthly' : 'none',
       origin: 'imported',
       importBatchId: params.batchId,
       externalId: r.externalId,
@@ -517,6 +647,7 @@ export function createImportBatchRecord(params: {
   batchId: string;
   fileName: string;
   format: SupportedFormat;
+  docType?: 'statement' | 'invoice';
   institutionId?: string;
   targetType: 'account' | 'card';
   targetId: string;
@@ -527,6 +658,7 @@ export function createImportBatchRecord(params: {
     id: params.batchId,
     fileName: params.fileName,
     format: params.format,
+    docType: params.docType ?? params.preview.docType,
     institutionId: params.institutionId,
     targetAccountId: params.targetType === 'account' ? params.targetId : undefined,
     targetCardId: params.targetType === 'card' ? params.targetId : undefined,

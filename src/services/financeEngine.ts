@@ -18,6 +18,7 @@ export interface AccountSummary {
   currentBalanceCents: Cents;
   inflowsCents: Cents;
   outflowsCents: Cents;
+  divergenceCents?: Cents;
 }
 
 /**
@@ -52,7 +53,6 @@ export function calculateAccountSummary(
         outflowsCents += tx.amountCents;
         break;
       case 'refund':
-        // Estorno em conta devolve saldo
         if (!tx.cardId) {
           inflowsCents += tx.amountCents;
         }
@@ -72,22 +72,36 @@ export function calculateAccountSummary(
     }
   }
 
+  const currentBalanceCents = account.initialBalanceCents + inflowsCents - outflowsCents;
+  const divergenceCents =
+    account.reportedBalanceCents !== undefined
+      ? account.reportedBalanceCents - currentBalanceCents
+      : undefined;
+
   return {
     account,
-    currentBalanceCents: account.initialBalanceCents + inflowsCents - outflowsCents,
+    currentBalanceCents,
     inflowsCents,
     outflowsCents,
+    divergenceCents,
   };
+}
+
+export function isAccountIncludedInConsolidated(account: BankAccount): boolean {
+  if (account.includeInConsolidatedBalance !== undefined) {
+    return account.includeInConsolidatedBalance;
+  }
+  return !account.isRestrictedBenefit;
 }
 
 export function calculateConsolidatedBalance(
   accounts: BankAccount[],
   transactions: Transaction[],
   transfers: InternalTransfer[],
-  includeRestricted = false,
+  includeExcludedOrRestricted = false,
 ): Cents {
   return accounts
-    .filter((a) => !a.isArchived && (includeRestricted || !a.isRestrictedBenefit))
+    .filter((a) => !a.isArchived && (includeExcludedOrRestricted || isAccountIncludedInConsolidated(a)))
     .reduce((sum, acc) => sum + calculateAccountSummary(acc, transactions, transfers).currentBalanceCents, 0);
 }
 
@@ -120,8 +134,6 @@ export function calculatePeriodSummary(transactions: Transaction[]): PeriodSumma
     switch (tx.type) {
       case 'income':
       case 'yield':
-        incomeCents += tx.amountCents;
-        break;
       case 'reimbursement':
         incomeCents += tx.amountCents;
         break;
@@ -228,7 +240,6 @@ export function calculateCardUsedLimit(
   transactions: Transaction[],
   invoices: CardInvoice[],
 ): Cents {
-  // Soma todas as compras no cartão menos estornos e menos pagamentos de fatura
   let purchases = 0;
   let refunds = 0;
   let payments = 0;
@@ -247,9 +258,21 @@ export function calculateCardUsedLimit(
   return Math.max(0, purchases - refunds - Math.max(payments, savedPaid));
 }
 
+export function isRecurringActiveInMonth(
+  item: { isActive: boolean; startDate?: string; endDate?: string; skippedMonths?: string[] },
+  monthKey: string,
+): boolean {
+  if (!item.isActive) return false;
+  if (item.skippedMonths?.includes(monthKey)) return false;
+  if (item.startDate && toMonthKey(item.startDate) > monthKey) return false;
+  if (item.endDate && toMonthKey(item.endDate) < monthKey) return false;
+  return true;
+}
+
 export interface SafeToSpendResult {
   liquidBalanceCents: Cents;
   committedBillsCents: Cents;
+  essentialCommittedCents: Cents;
   pendingInvoicesCents: Cents;
   pendingDebtsCents: Cents;
   reservedGoalsCents: Cents;
@@ -285,26 +308,49 @@ export function calculateSafeToSpend(params: {
     false,
   );
 
-  // Próximo recebimento
-  const salaryDay = params.profile?.salaryDay || 5;
-  const nextIncomeDate =
-    todayDay < salaryDay
-      ? new Date(now.getFullYear(), now.getMonth(), salaryDay)
-      : new Date(now.getFullYear(), now.getMonth() + 1, salaryDay);
+  // Determina a próxima data de recebimento considerando as múltiplas fontes de renda ou dia padrão
+  const activeIncomeDays = params.recurringIncomes
+    .filter((inc) => !inc.isRestricted && isRecurringActiveInMonth(inc, currentMonth))
+    .map((inc) => inc.expectedDay);
+  if (params.profile?.salaryDay) {
+    activeIncomeDays.push(params.profile.salaryDay);
+  }
+  const candidateDates = (activeIncomeDays.length > 0 ? activeIncomeDays : [5]).map((day) => {
+    const safeDay = Math.min(28, Math.max(1, day));
+    return todayDay < safeDay
+      ? new Date(now.getFullYear(), now.getMonth(), safeDay)
+      : new Date(now.getFullYear(), now.getMonth() + 1, safeDay);
+  });
+  candidateDates.sort((a, b) => a.getTime() - b.getTime());
+  const nextIncomeDate = candidateDates[0];
+
   const daysUntilNextIncome = Math.max(
     1,
     Math.ceil((nextIncomeDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)),
   );
 
-  // Contas recorrentes ainda não pagas no mês atual
+  // Evita descontar duas vezes compromissos recorrentes já pagos (por recurringSourceId ou nome)
+  const monthTxs = params.transactions.filter((t) => toMonthKey(t.date) === currentMonth);
+  const paidRecurringIds = new Set(
+    monthTxs.map((t) => t.recurringSourceId).filter(Boolean) as string[],
+  );
   const paidDescriptionsThisMonth = new Set(
-    params.transactions
-      .filter((t) => toMonthKey(t.date) === currentMonth && t.type === 'expense')
-      .map((t) => t.description.toLowerCase()),
+    monthTxs
+      .filter((t) => t.type === 'expense' || t.type === 'card_purchase')
+      .map((t) => t.description.toLowerCase().trim()),
   );
 
-  const committedBillsCents = params.recurringExpenses
-    .filter((e) => e.isActive && !paidDescriptionsThisMonth.has(e.name.toLowerCase()))
+  const unpaidRecurringExpenses = params.recurringExpenses.filter(
+    (e) =>
+      isRecurringActiveInMonth(e, currentMonth) &&
+      !e.cardId && // Despesas recorrentes no cartão já compõem a fatura quando lançadas, ou evitam dupla contagem se vinculadas
+      !paidRecurringIds.has(e.id) &&
+      !paidDescriptionsThisMonth.has(e.name.toLowerCase().trim()),
+  );
+
+  const committedBillsCents = unpaidRecurringExpenses.reduce((s, e) => s + e.amountCents, 0);
+  const essentialCommittedCents = unpaidRecurringExpenses
+    .filter((e) => e.isEssential)
     .reduce((s, e) => s + e.amountCents, 0);
 
   // Faturas pendentes do mês atual e anterior
@@ -316,10 +362,18 @@ export function calculateSafeToSpend(params: {
     pendingInvoicesCents += curr.remainingCents + prev.remainingCents;
   }
 
-  // Parcelas de dívidas em andamento do mês
+  // Parcelas de dívidas em andamento ainda não pagas no mês atual
+  const paidDebtIdsThisMonth = new Set(
+    monthTxs
+      .filter((t) => t.type === 'debt_payment' && t.debtId)
+      .map((t) => t.debtId as string),
+  );
   const pendingDebtsCents = params.debts
-    .filter((d) => d.status !== 'paid' && !d.isPreExistingPaid)
-    .reduce((s, d) => s + (d.installmentAmountCents || 0), 0);
+    .filter((d) => d.status !== 'paid' && !d.isPreExistingPaid && !paidDebtIdsThisMonth.has(d.id))
+    .reduce((s, d) => {
+      const remaining = Math.max(0, d.updatedAmountCents - d.paidAmountCents);
+      return s + Math.min(remaining, d.installmentAmountCents || 0);
+    }, 0);
 
   const reservedGoalsCents = params.goals
     .filter((g) => !g.isCompleted)
@@ -350,6 +404,7 @@ export function calculateSafeToSpend(params: {
   return {
     liquidBalanceCents,
     committedBillsCents,
+    essentialCommittedCents,
     pendingInvoicesCents,
     pendingDebtsCents,
     reservedGoalsCents,

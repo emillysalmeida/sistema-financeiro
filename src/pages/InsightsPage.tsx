@@ -1,5 +1,13 @@
 import { useMemo, useState } from 'react';
-import { Calculator, Check, Lightbulb, MessageCircle, Send, XCircle } from 'lucide-react';
+import {
+  Calculator,
+  Check,
+  Lightbulb,
+  MessageCircle,
+  Send,
+  ShieldOff,
+  XCircle,
+} from 'lucide-react';
 import { db } from '../db/database';
 import { useFaline } from '../context/FalineContext';
 import { calculateSafeToSpend } from '../services/financeEngine';
@@ -26,6 +34,7 @@ const SAMPLE_QUESTIONS = [
 export function InsightsPage() {
   const {
     profile,
+    institutions,
     accounts,
     creditCards,
     cardInvoices,
@@ -48,16 +57,14 @@ export function InsightsPage() {
     {
       id: 'welcome',
       sender: 'faline',
-      text: 'Olá! Sou a Faline. Analiso exclusivamente os seus dados locais para responder dúvidas sem julgamentos. O que você gostaria de saber hoje?',
+      text: 'Olá! Sou a Faline. Analiso exclusivamente os seus dados locais (incluindo seus bancos e categorias personalizadas) para responder dúvidas com clareza e sem julgamentos.',
     },
   ]);
 
-  // Simulador de compra
   const [buyAmount, setBuyAmount] = useState('250,00');
   const [buyMethod, setBuyMethod] = useState<'cash' | 'card'>('card');
   const [buyInstallments, setBuyInstallments] = useState('3');
 
-  // Simulador de economia
   const [saveInitial, setSaveInitial] = useState('0,00');
   const [saveMonthly, setSaveMonthly] = useState('300,00');
   const [saveMonths, setSaveMonths] = useState('12');
@@ -96,26 +103,34 @@ export function InsightsPage() {
   const insights = useMemo(
     () =>
       generateInsightsAndAlerts({
+        profile,
         transactions,
         accounts,
+        institutions,
         transfers,
         cards: creditCards,
         invoices: cardInvoices,
         categories,
         debts,
         budgets,
+        recurringIncomes,
+        recurringExpenses,
         feedbacks: insightsFeedback,
         currentMonth,
       }),
     [
+      profile,
       transactions,
       accounts,
+      institutions,
       transfers,
       creditCards,
       cardInvoices,
       categories,
       debts,
       budgets,
+      recurringIncomes,
+      recurringExpenses,
       insightsFeedback,
       currentMonth,
     ],
@@ -127,6 +142,7 @@ export function InsightsPage() {
     const reply = answerFalineQuestion(trimmed, {
       transactions,
       accounts,
+      institutions,
       transfers,
       cards: creditCards,
       invoices: cardInvoices,
@@ -162,6 +178,10 @@ export function InsightsPage() {
     }
   };
 
+  const handleExcludeCategoryFromCuts = async (categoryId: string) => {
+    await db.categories.update(categoryId, { excludeFromCutSuggestions: true });
+  };
+
   const purchaseResult = useMemo(
     () =>
       simulatePurchase({
@@ -171,7 +191,13 @@ export function InsightsPage() {
         currentFreeCents: safeToSpend.estimatedFreeCents,
         monthlyIncomeCents: profile?.monthlyNetIncomeCents ?? 0,
       }),
-    [buyAmount, buyInstallments, buyMethod, safeToSpend.estimatedFreeCents, profile?.monthlyNetIncomeCents],
+    [
+      buyAmount,
+      buyInstallments,
+      buyMethod,
+      safeToSpend.estimatedFreeCents,
+      profile?.monthlyNetIncomeCents,
+    ],
   );
 
   const savingsResult = useMemo(
@@ -256,7 +282,7 @@ export function InsightsPage() {
                 type="text"
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Pergunte sobre seus gastos, dívidas ou saldos..."
+                placeholder="Pergunte sobre categorias, bancos, dívidas ou saldos..."
                 className="flex-1 rounded-xl border border-border-soft bg-faline-cream/50 px-3.5 py-2 text-sm outline-none focus:border-faline-deep dark:border-zinc-700 dark:bg-zinc-800"
               />
               <Button type="submit" size="sm" aria-label="Enviar pergunta">
@@ -267,7 +293,7 @@ export function InsightsPage() {
 
           <p className="text-[11px] text-faline-taupe">
             <MessageCircle className="mr-1 inline h-3.5 w-3.5" />
-            Motor local baseado em regras e estatísticas dos seus registros. Não substitui
+            Motor 100% local baseado nos seus dados. Não utiliza APIs externas nem substitui
             aconselhamento financeiro profissional.
           </p>
         </div>
@@ -278,8 +304,8 @@ export function InsightsPage() {
           {insights.recommendations.length === 0 ? (
             <EmptyState
               icon={<Lightbulb className="h-6 w-6" />}
-              title="Sem recomendações no momento"
-              description="Continue registrando suas movimentações. A Faline analisa categorias não essenciais para sugerir oportunidades reais de economia."
+              title="Sem recomendações pendentes"
+              description="Continue registrando suas movimentações. A Faline analisa apenas despesas não essenciais para sugerir oportunidades respeitosas de economia."
             />
           ) : (
             insights.recommendations.map((rec) => (
@@ -300,8 +326,8 @@ export function InsightsPage() {
                   {rec.suggestedAction}
                 </p>
                 <p className="text-[11px] text-faline-taupe">
-                  Economia anual estimada: {formatCurrencyBRL(rec.annualSavingsCents)} •{' '}
-                  {rec.premises}
+                  Dados: {rec.dataUsed} ({rec.periodAnalyzed}) • Economia anual estimada:{' '}
+                  {formatCurrencyBRL(rec.annualSavingsCents)} • {rec.premises}
                 </p>
 
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -319,11 +345,35 @@ export function InsightsPage() {
                     onClick={() => handleFeedback(rec.key, 'ignored')}
                   >
                     <XCircle className="h-3.5 w-3.5" />
-                    Ignorar
+                    Ignorar neste mês
                   </Button>
+                  {rec.categoryId && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => handleExcludeCategoryFromCuts(rec.categoryId!)}
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" />
+                      Proteger categoria
+                    </Button>
+                  )}
                 </div>
               </Card>
             ))
+          )}
+
+          {insights.detectedSubscriptions.length > 0 && (
+            <Card className="space-y-2">
+              <h3 className="text-sm font-semibold">Assinaturas e cobranças recorrentes detectadas</h3>
+              {insights.detectedSubscriptions.map((s) => (
+                <div key={s.name} className="flex justify-between text-xs">
+                  <span>
+                    {s.name} ({s.monthsCount} meses)
+                  </span>
+                  <CurrencyText cents={s.averageCents} className="font-semibold" />
+                </div>
+              ))}
+            </Card>
           )}
 
           {insights.topMerchants.length > 0 && (

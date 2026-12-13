@@ -19,6 +19,7 @@ import type {
   FinancialGoal,
   GoalContribution,
   ImportBatch,
+  ImportTemplate,
   InsightFeedback,
   InstallmentPlan,
   Institution,
@@ -30,7 +31,7 @@ import type {
 } from '../types/finance';
 
 export interface FalineBackupPayload {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   data: {
     profile: UserProfile[];
@@ -46,6 +47,7 @@ export interface FalineBackupPayload {
     recurringExpenses: RecurringExpense[];
     categories: Category[];
     categorizationRules: CategorizationRule[];
+    importTemplates?: ImportTemplate[];
     debts: Debt[];
     debtPayments: DebtPayment[];
     goals: FinancialGoal[];
@@ -72,6 +74,7 @@ export async function exportAllDataSnapshot(): Promise<FalineBackupPayload> {
     recurringExpenses,
     categories,
     categorizationRules,
+    importTemplates,
     debts,
     debtPayments,
     goals,
@@ -94,6 +97,7 @@ export async function exportAllDataSnapshot(): Promise<FalineBackupPayload> {
     db.recurringExpenses.toArray(),
     db.categories.toArray(),
     db.categorizationRules.toArray(),
+    db.importTemplates.toArray(),
     db.debts.toArray(),
     db.debtPayments.toArray(),
     db.goals.toArray(),
@@ -105,7 +109,7 @@ export async function exportAllDataSnapshot(): Promise<FalineBackupPayload> {
   ]);
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     data: {
       profile,
@@ -121,6 +125,7 @@ export async function exportAllDataSnapshot(): Promise<FalineBackupPayload> {
       recurringExpenses,
       categories,
       categorizationRules,
+      importTemplates,
       debts,
       debtPayments,
       goals,
@@ -151,7 +156,11 @@ export function validateBackupSnapshot(parsed: unknown): FalineBackupPayload {
     throw new Error('Estrutura de backup inválida.');
   }
   const candidate = parsed as Partial<FalineBackupPayload>;
-  if (candidate.schemaVersion !== 1 || !candidate.data || typeof candidate.data !== 'object') {
+  if (
+    (candidate.schemaVersion !== 1 && candidate.schemaVersion !== 2) ||
+    !candidate.data ||
+    typeof candidate.data !== 'object'
+  ) {
     throw new Error('Versão ou conteúdo do backup incompatível.');
   }
   const requiredArrays = ['accounts', 'transactions', 'categories'] as const;
@@ -202,6 +211,7 @@ export async function restoreEncryptedBackup(
       db.recurringExpenses,
       db.categories,
       db.categorizationRules,
+      db.importTemplates,
       db.debts,
       db.debtPayments,
       db.goals,
@@ -227,6 +237,7 @@ export async function restoreEncryptedBackup(
           db.recurringExpenses.clear(),
           db.categories.clear(),
           db.categorizationRules.clear(),
+          db.importTemplates.clear(),
           db.debts.clear(),
           db.debtPayments.clear(),
           db.goals.clear(),
@@ -241,7 +252,14 @@ export async function restoreEncryptedBackup(
       if (d.profile?.length) await db.profile.bulkPut(d.profile);
       if (d.settings?.length) await db.settings.bulkPut(d.settings);
       if (d.institutions?.length) await db.institutions.bulkPut(d.institutions);
-      if (d.accounts?.length) await db.accounts.bulkPut(d.accounts);
+      if (d.accounts?.length) {
+        const migratedAccounts = d.accounts.map((acc) => ({
+          ...acc,
+          includeInConsolidatedBalance:
+            acc.includeInConsolidatedBalance ?? !acc.isRestrictedBenefit,
+        }));
+        await db.accounts.bulkPut(migratedAccounts);
+      }
       if (d.creditCards?.length) await db.creditCards.bulkPut(d.creditCards);
       if (d.cardInvoices?.length) await db.cardInvoices.bulkPut(d.cardInvoices);
       if (d.installmentPlans?.length) await db.installmentPlans.bulkPut(d.installmentPlans);
@@ -250,7 +268,14 @@ export async function restoreEncryptedBackup(
       if (d.recurringIncomes?.length) await db.recurringIncomes.bulkPut(d.recurringIncomes);
       if (d.recurringExpenses?.length) await db.recurringExpenses.bulkPut(d.recurringExpenses);
       if (d.categories?.length) await db.categories.bulkPut(d.categories);
-      if (d.categorizationRules?.length) await db.categorizationRules.bulkPut(d.categorizationRules);
+      if (d.categorizationRules?.length) {
+        const migratedRules = d.categorizationRules.map((r) => ({
+          ...r,
+          isActive: r.isActive ?? true,
+        }));
+        await db.categorizationRules.bulkPut(migratedRules);
+      }
+      if (d.importTemplates?.length) await db.importTemplates.bulkPut(d.importTemplates);
       if (d.debts?.length) await db.debts.bulkPut(d.debts);
       if (d.debtPayments?.length) await db.debtPayments.bulkPut(d.debtPayments);
       if (d.goals?.length) await db.goals.bulkPut(d.goals);
@@ -261,6 +286,9 @@ export async function restoreEncryptedBackup(
       if (d.notifications?.length) await db.notifications.bulkPut(d.notifications);
     },
   );
+
+  // Garante o catálogo completo de instituições após restaurar um backup v1
+  await ensureDatabaseSeeded(db);
 
   return { importedTransactions: d.transactions.length };
 }
